@@ -1,0 +1,103 @@
+name: Build CI PHP 8.5 Image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docker/ci-php/8.5/**"
+      - ".github/workflows/build-ci-php.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "docker/ci-php/8.5/**"
+      - ".github/workflows/build-ci-php.yml"
+  schedule:
+    # Weekly rebuild every Monday at 04:00 UTC for PHP 8.5 patch releases, Composer, and Debian security updates
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  REGISTRY: git.itsup.dk
+  IMAGE_NAME: phramecms/ci-php
+  PHP_MINOR: "8.5"
+
+jobs:
+  build:
+    name: Build & Publish CI PHP 8.5 Image
+    runs-on: docker
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check Docker availability
+        run: |
+          docker --version
+          docker info
+
+      - name: Build CI PHP 8.5 image
+        id: build
+        run: |
+          SHORT_SHA="${GITHUB_SHA::12}"
+          IMAGE_TAG="${REGISTRY}/${IMAGE_NAME}:${PHP_MINOR}"
+          SHA_TAG="${REGISTRY}/${IMAGE_NAME}:${PHP_MINOR}-${SHORT_SHA}"
+          echo "image_tag=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "sha_tag=${SHA_TAG}" >> "$GITHUB_OUTPUT"
+
+          docker build \
+            --pull \
+            -f docker/ci-php/8.5/Dockerfile \
+            -t "${IMAGE_TAG}" \
+            -t "${SHA_TAG}" \
+            .
+
+      - name: Smoke-test built image
+        run: |
+          docker run --rm "${{ steps.build.outputs.sha_tag }}" bash -c '
+            set -euo pipefail
+            php -v
+            php -r '\''
+              $required = ["mbstring", "pdo", "pdo_sqlite", "pdo_pgsql", "pdo_mysql", "json", "pcov", "intl", "zip", "bcmath", "sodium"];
+              foreach ($required as $ext) {
+                  if (!extension_loaded($ext)) {
+                      fwrite(STDERR, "Missing extension: $ext\n");
+                      exit(1);
+                  }
+              }
+              if (ini_get("memory_limit") !== "512M") {
+                  fwrite(STDERR, "Unexpected memory_limit: " . ini_get("memory_limit") . "\n");
+                  exit(1);
+              }
+              if (ini_get("pcov.enabled") !== "1") {
+                  fwrite(STDERR, "pcov.enabled is not 1\n");
+                  exit(1);
+              }
+              if (ini_get("pcov.directory") !== "src") {
+                  fwrite(STDERR, "Unexpected pcov.directory: " . ini_get("pcov.directory") . "\n");
+                  exit(1);
+              }
+            '\''
+            composer --version
+            node --version | grep -q "^v24\."
+            git --version
+            unzstd --version
+          '
+
+      - name: Publish image to Forgejo Container Registry
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          REGISTRY_USER: ${{ secrets.CONTAINER_REGISTRY_USER }}
+          REGISTRY_TOKEN: ${{ secrets.CONTAINER_REGISTRY_TOKEN }}
+        run: |
+          if [ -z "$REGISTRY_USER" ] || [ -z "$REGISTRY_TOKEN" ]; then
+            echo "::error::Missing CONTAINER_REGISTRY_USER or CONTAINER_REGISTRY_TOKEN secret."
+            exit 1
+          fi
+          printf '%s' "$REGISTRY_TOKEN" | docker login "$REGISTRY" -u "$REGISTRY_USER" --password-stdin
+          docker push "${{ steps.build.outputs.sha_tag }}"
+          docker push "${{ steps.build.outputs.image_tag }}"
+          docker logout "$REGISTRY"
