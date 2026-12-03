@@ -6,11 +6,11 @@ FROM mlocati/php-extension-installer:2 AS php-ext-installer
 
 FROM php:8.5-cli-bookworm
 
-LABEL org.opencontainers.image.source="https://git.itsup.dk/PhrameCMS/.github" \
-      org.opencontainers.image.description="Pre-baked PHP 8.5 CI image for PhrameCMS Forgejo Actions" \
+LABEL org.opencontainers.image.source="https://github.com/PhrameCMS/.github" \
+      org.opencontainers.image.description="Pre-baked PHP 8.5 CI image for PhrameCMS GitHub Actions" \
       org.opencontainers.image.licenses="MIT"
 
-# System utilities required by Forgejo Actions, actions/checkout@v7, actions/cache@v6,
+# System utilities required by GitHub Actions, actions/checkout@v7, actions/cache@v6,
 # Composer VCS/dist installs, and Infection --git-diff-lines.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \

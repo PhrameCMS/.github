@@ -1,6 +1,4 @@
 .git
 .github
-.kaniko-docker
-scripts
 README.md
 AGENTS.md

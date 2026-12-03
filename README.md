@@ -4,7 +4,7 @@ Organization-wide CI infrastructure and pre-baked container images for the `Phra
 
 ## Pre-baked PHP 8.5 CI Image
 
-- **Registry URL:** `git.itsup.dk/phramecms/ci-php:8.5` (also tagged with immutable commit tags `8.5-<short-sha>`)
+- **Registry URL:** `ghcr.io/phramecms/ci-php:8.5` (also tagged with immutable commit tags `8.5-<short-sha>`)
 - **Dockerfile:** [`docker/ci-php/8.5/Dockerfile`](docker/ci-php/8.5/Dockerfile)
 - **PHP INI defaults:** [`docker/ci-php/8.5/conf.d/99-phrame-ci.ini`](docker/ci-php/8.5/conf.d/99-phrame-ci.ini)
 
@@ -17,14 +17,12 @@ Organization-wide CI infrastructure and pre-baked container images for the `Phra
 - **Tools:** `git`, `bash`, `curl`, `zstd`/`unzstd`, `tar`, `unzip`, `jq`, `patch`, `openssh-client`
 
 ### Automated Builds
-The [`build-ci-php.yml`](.github/workflows/build-ci-php.yml) workflow builds and smoke-tests the image on PRs, and publishes updated `:8.5` and `:8.5-<short-sha>` tags on pushes to `main`, weekly on Mondays at 04:00 UTC, or via manual `workflow_dispatch`.
+The [`build-ci-php.yml`](.github/workflows/build-ci-php.yml) workflow builds and smoke-tests the image on PRs, and publishes updated `:8.5` and `:8.5-<short-sha>` tags to GHCR on pushes to `main`, weekly on Mondays at 04:00 UTC, or via manual `workflow_dispatch`.
 
-Required Actions secrets (org-wide or repo-level):
-- `CONTAINER_REGISTRY_USER` — Forgejo username with package write access
-- `CONTAINER_REGISTRY_TOKEN` — Personal Access Token with `write:package` and `read:package` scopes
+Authentication to `ghcr.io` uses the built-in GitHub Actions `GITHUB_TOKEN` with `packages: write` — no custom registry secrets are required.
 
 ### Local Build & Smoke Test
 ```bash
-docker build -f docker/ci-php/8.5/Dockerfile -t git.itsup.dk/phramecms/ci-php:8.5 .
-docker run --rm git.itsup.dk/phramecms/ci-php:8.5 php -v
+docker build -f docker/ci-php/8.5/Dockerfile -t ghcr.io/phramecms/ci-php:8.5 .
+docker run --rm ghcr.io/phramecms/ci-php:8.5 php -v
 ```
