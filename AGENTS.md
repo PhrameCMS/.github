@@ -3,7 +3,7 @@
 > Shared ecosystem rules: [`PhrameCMS/cms/docs/agentic-workflow.md`](https://github.com/PhrameCMS/cms/blob/main/docs/agentic-workflow.md)
 
 ## Repository Purpose
-`PhrameCMS/.github` hosts organization-wide CI infrastructure, including the pre-baked PHP 8.5 CI container image (`ghcr.io/phramecms/ci-php:8.5`) used by all PhrameCMS module repositories.
+`PhrameCMS/.github` hosts the public organization profile (`profile/README.md`), default community health files (`CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `SUPPORT.md`), Organization Discussions, and organization-wide CI infrastructure including the pre-baked PHP 8.5 CI container image (`ghcr.io/phramecms/ci-php:8.5`) used by all PhrameCMS module repositories.
 
 ## Strict Boundaries (Non-Goals)
 - **Zero PHP library or CMS application code** — keep module code in `PhrameCMS/<module>` repositories.
