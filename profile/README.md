@@ -1,5 +1,9 @@
 <p>
-  <img src="https://raw.githubusercontent.com/PhrameCMS/.github/main/profile/logo.svg" alt="PhrameCMS" width="56" height="56">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/PhrameCMS/.github/main/brand/logo-wordmark-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/PhrameCMS/.github/main/brand/logo-wordmark-light.svg">
+    <img src="https://raw.githubusercontent.com/PhrameCMS/.github/main/brand/logo-wordmark-light.svg" alt="PhrameCMS" height="48">
+  </picture>
 </p>
 
 # PhrameCMS

@@ -5,6 +5,7 @@ Organization-wide GitHub profile, default community health files, Discussions hu
 ## Organization Profile & Community Health Files
 
 - **Public Organization Profile**: [`profile/README.md`](profile/README.md) & [`profile/logo.svg`](profile/logo.svg) (rendered on [github.com/PhrameCMS](https://github.com/PhrameCMS))
+- **Canonical Brand Assets**: [`brand/`](brand/) hosts the official **Prism Kernel** vector marks (`logo-mark.svg`, `logo-mark-dark.svg`, `logo-badge.svg`, `logo-mono-light.svg`, `logo-mono-dark.svg`), dual-tone horizontal wordmarks (`logo-wordmark-light.svg`, `logo-wordmark-dark.svg`), `social-preview.svg`, and deterministic raster exports in `brand/exports/` (regenerable via `./brand/export.sh`).
 - **Default Community Health Files** (inherited automatically by all `PhrameCMS/*` repositories unless overridden):
   - [`CONTRIBUTING.md`](CONTRIBUTING.md)
   - [`SECURITY.md`](SECURITY.md)
