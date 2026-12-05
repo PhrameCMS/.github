@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" fill="none" role="img" aria-label="PhrameCMS — AI-first, API-native, micro-kernel modular PHP 8.5 CMS">
+  <defs>
+    <radialGradient id="og-glow-indigo" cx="25%" cy="20%" r="65%">
+      <stop offset="0%" stop-color="#4f46e5" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#4f46e5" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#0b1120" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="og-glow-teal" cx="82%" cy="82%" r="60%">
+      <stop offset="0%" stop-color="#0f766e" stop-opacity="0.32"/>
+      <stop offset="55%" stop-color="#0f766e" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0b1120" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="og-border" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#818cf8" stop-opacity="0.38"/>
+      <stop offset="50%" stop-color="#334155" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#2dd4bf" stop-opacity="0.38"/>
+    </linearGradient>
+    <linearGradient id="og-stem" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+    <linearGradient id="og-top" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#a5b4fc"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+    <linearGradient id="og-ret" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#14b8a6"/>
+      <stop offset="100%" stop-color="#2dd4bf"/>
+    </linearGradient>
+    <pattern id="og-dots" width="32" height="32" patternUnits="userSpaceOnUse">
+      <circle cx="16" cy="16" r="1.2" fill="#334155" fill-opacity="0.45"/>
+    </pattern>
+  </defs>
+
+  <!-- Base Dark Canvas -->
+  <rect width="1280" height="640" fill="#0b1120"/>
+  <rect width="1280" height="640" fill="url(#og-dots)"/>
+  <rect width="1280" height="640" fill="url(#og-glow-indigo)"/>
+  <rect width="1280" height="640" fill="url(#og-glow-teal)"/>
+
+  <!-- Subtle Inner Frame -->
+  <rect x="36" y="36" width="1208" height="568" rx="24" fill="#0f172a" fill-opacity="0.52" stroke="url(#og-border)" stroke-width="1.5"/>
+
+  <!-- Prism Kernel Emblem (Left Focal Column) -->
+  <g transform="translate(108, 168) scale(4.2)">
+    <path fill="url(#og-stem)" d="M 12 14.75 L 23 9.25 L 23 50.5 L 12 56 Z"/>
+    <path fill="url(#og-top)" d="M 25.5 8 L 52 21.25 L 52 31.25 L 25.5 18 Z"/>
+    <path fill="url(#og-ret)" d="M 42 28.75 L 52 33.75 L 25.5 47 L 25.5 37 Z"/>
+  </g>
+
+  <!-- Right Copy Column -->
+  <!-- Eyebrow -->
+  <text x="412" y="218" font-family="'DejaVu Sans', ui-sans-serif, system-ui, sans-serif" font-size="18" font-weight="700" letter-spacing="2.4" fill="#94a3b8">OPEN-SOURCE HEADLESS &amp; HYBRID CMS</text>
+
+  <!-- Dual-Tone Wordmark -->
+  <text x="410" y="302" font-family="'DejaVu Sans', ui-sans-serif, system-ui, sans-serif" font-size="80" letter-spacing="-1.8">
+    <tspan fill="#f8fafc" font-weight="800">Phrame</tspan><tspan fill="#2dd4bf" font-weight="600">CMS</tspan>
+  </text>
+
+  <!-- Tagline -->
+  <text x="412" y="362" font-family="'DejaVu Sans', ui-sans-serif, system-ui, sans-serif" font-size="26" font-weight="400" fill="#cbd5e1">AI-first, API-native, micro-kernel modular PHP 8.5 CMS.</text>
+
+  <!-- 3 Capability Pills -->
+  <g transform="translate(412, 404)">
+    <!-- Pill 1: PHP 8.5 -->
+    <rect x="0" y="0" width="146" height="44" rx="22" fill="#1e1b4b" fill-opacity="0.85" stroke="#818cf8" stroke-opacity="0.5" stroke-width="1.5"/>
+    <circle cx="26" cy="22" r="5" fill="#818cf8"/>
+    <text x="42" y="29" font-family="'DejaVu Sans', ui-sans-serif, system-ui, sans-serif" font-size="19" font-weight="700" fill="#e0e7ff">PHP 8.5</text>
+
+    <!-- Pill 2: JSON:API -->
+    <rect x="164" y="0" width="166" height="44" rx="22" fill="#172554" fill-opacity="0.7" stroke="#6366f1" stroke-opacity="0.5" stroke-width="1.5"/>
+    <circle cx="190" cy="22" r="5" fill="#a5b4fc"/>
+    <text x="206" y="29" font-family="'DejaVu Sans', ui-sans-serif, system-ui, sans-serif" font-size="19" font-weight="700" fill="#e0e7ff">JSON:API</text>
+
+    <!-- Pill 3: Native MCP -->
+    <rect x="348" y="0" width="194" height="44" rx="22" fill="#042f2e" fill-opacity="0.85" stroke="#2dd4bf" stroke-opacity="0.55" stroke-width="1.5"/>
+    <circle cx="374" cy="22" r="5" fill="#2dd4bf"/>
+    <text x="390" y="29" font-family="'DejaVu Sans', ui-sans-serif, system-ui, sans-serif" font-size="19" font-weight="700" fill="#ccfbf1">Native MCP</text>
+  </g>
+
+  <!-- Footer Metadata -->
+  <line x1="412" y1="504" x2="1176" y2="504" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="412" y="544" font-family="'DejaVu Sans Mono', ui-monospace, monospace" font-size="20" fill="#94a3b8">phramecms.org</text>
+  <text x="1176" y="544" text-anchor="end" font-family="'DejaVu Sans Mono', ui-monospace, monospace" font-size="20" fill="#64748b">github.com/PhrameCMS</text>
+</svg>
