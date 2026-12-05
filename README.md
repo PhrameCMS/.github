@@ -1,6 +1,16 @@
 # PhrameCMS `.github`
 
-Organization-wide CI infrastructure and pre-baked container images for the `PhrameCMS` ecosystem.
+Organization-wide GitHub profile, default community health files, Discussions hub, and CI infrastructure for the `PhrameCMS` ecosystem.
+
+## Organization Profile & Community Health Files
+
+- **Public Organization Profile**: [`profile/README.md`](profile/README.md) & [`profile/logo.svg`](profile/logo.svg) (rendered on [github.com/PhrameCMS](https://github.com/PhrameCMS))
+- **Default Community Health Files** (inherited automatically by all `PhrameCMS/*` repositories unless overridden):
+  - [`CONTRIBUTING.md`](CONTRIBUTING.md)
+  - [`SECURITY.md`](SECURITY.md)
+  - [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)
+  - [`SUPPORT.md`](SUPPORT.md)
+- **Organization Discussions**: Hosted via this repository at [github.com/orgs/PhrameCMS/discussions](https://github.com/orgs/PhrameCMS/discussions).
 
 ## Pre-baked PHP 8.5 CI Image
 
