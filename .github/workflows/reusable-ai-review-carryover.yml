@@ -1,0 +1,40 @@
+name: Reusable AI Review Carryover
+
+on:
+  workflow_call:
+    secrets:
+      AI_REVIEWER_APP_ID:
+        required: false
+      AI_REVIEWER_PRIVATE_KEY:
+        required: false
+
+permissions: {}
+
+jobs:
+  carryover:
+    name: Carry Over AI Code Review on Clean Rebase
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    concurrency:
+      group: ai-review-carryover-${{ github.repository }}-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Fetch carryover script from PhrameCMS/.github
+        run: |
+          set -euo pipefail
+          git clone --depth=1 --filter=blob:none --no-checkout --branch main \
+            https://github.com/PhrameCMS/.github.git .phrame-github
+          git -C .phrame-github sparse-checkout set --no-cone /scripts/ai-review-carryover.py
+          git -C .phrame-github checkout main
+
+      - name: Evaluate and carry over AI Code Review if diff is unchanged
+        env:
+          AI_REVIEWER_APP_ID: ${{ secrets.AI_REVIEWER_APP_ID }}
+          AI_REVIEWER_PRIVATE_KEY: ${{ secrets.AI_REVIEWER_PRIVATE_KEY }}
+          TARGET_ORG: ${{ github.repository_owner }}
+          TARGET_REPO: ${{ github.event.repository.name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 .phrame-github/scripts/ai-review-carryover.py
