@@ -62,6 +62,12 @@ INDEX_LINE_RE = re.compile(r"^index ([0-9a-f]+)\.\.([0-9a-f]+)(?: ([0-7]+))?$")
 HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@(?: .*)?$")
 
 
+class GitHubApiError(RuntimeError):
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
 def b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
@@ -128,9 +134,12 @@ def api_request(
             return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as exc:
         err_body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"GitHub API HTTP {exc.code} on {method} {path}: {err_body}") from None
+        raise GitHubApiError(
+            f"GitHub API HTTP {exc.code} on {method} {path}: {err_body}",
+            status_code=exc.code,
+        ) from None
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"GitHub API network error on {method} {path}: {exc.reason}") from None
+        raise GitHubApiError(f"GitHub API network error on {method} {path}: {exc.reason}") from None
 
 
 def canonicalize_unified_diff(diff_text: str) -> str:
@@ -302,11 +311,13 @@ def get_collaborator_permission(
     encoded_user = urllib.parse.quote(username, safe="")
     try:
         data = api_request(token, "GET", f"/repos/{org}/{repo}/collaborators/{encoded_user}/permission")
-    except RuntimeError:
-        result = ("none", "none")
-        if cache is not None:
-            cache[key] = result
-        return result
+    except GitHubApiError as exc:
+        if exc.status_code == 404:
+            result = ("none", "none")
+            if cache is not None:
+                cache[key] = result
+            return result
+        raise
 
     perm = str(data.get("permission") or "none").lower() if isinstance(data, dict) else "none"
     role = str(data.get("role_name") or perm).lower() if isinstance(data, dict) else perm
@@ -655,6 +666,69 @@ def handle_synchronize(
     return 0
 
 
+def find_latest_authoritative_verdict_on_head(
+    token: str,
+    org: str,
+    repo: str,
+    pr_number: int,
+    pr_author: str,
+    live_head_sha: str,
+    perm_cache: dict[str, tuple[str, str]] | None = None,
+) -> dict[str, Any] | None:
+    """Find the highest-ID authoritative verdict (`APPROVED` or `CHANGES_REQUESTED`)
+    targeting `live_head_sha` across both `phramecms-ai-reviewer[bot]` and human
+    maintainers (`write`/`maintain`/`admin`, excluding PR author).
+    """
+    if perm_cache is None:
+        perm_cache = {}
+
+    candidates: list[dict[str, Any]] = []
+    for review in list_all_pr_reviews(token, org, repo, pr_number):
+        if str(review.get("commit_id") or "") != live_head_sha:
+            continue
+        state = str(review.get("state") or "")
+        if state not in {"APPROVED", "CHANGES_REQUESTED"}:
+            continue
+
+        user = review.get("user") or {}
+        login = str(user.get("login") or "")
+        user_type = str(user.get("type") or "")
+
+        if login == EXPECTED_BOT_LOGIN:
+            candidates.append(
+                {
+                    "review": review,
+                    "is_bot": True,
+                    "conclusion": "success" if state == "APPROVED" else "action_required",
+                    "role_name": "bot",
+                }
+            )
+            continue
+
+        if user_type == "User" and login and login.lower() != pr_author.lower():
+            perm, role_name = get_collaborator_permission(token, org, repo, login, perm_cache)
+            conclusion, _ = evaluate_human_review(
+                review=review,
+                pr_author=pr_author,
+                live_head_sha=live_head_sha,
+                reviewer_permission=perm,
+            )
+            if conclusion:
+                candidates.append(
+                    {
+                        "review": review,
+                        "is_bot": False,
+                        "conclusion": conclusion,
+                        "role_name": role_name,
+                    }
+                )
+
+    if not candidates:
+        return None
+
+    return max(candidates, key=lambda item: int(item["review"].get("id") or 0))
+
+
 def handle_pull_request_review(
     *,
     inst_token: str,
@@ -676,9 +750,10 @@ def handle_pull_request_review(
     reviewer_login = str(((review.get("user") or {}).get("login")) or "")
     reviewer_type = str(((review.get("user") or {}).get("type")) or "")
 
+    perm_cache: dict[str, tuple[str, str]] = {}
     perm, role_name = ("none", "none")
     if reviewer_type == "User" and reviewer_login and reviewer_login.lower() != pr_author.lower():
-        perm, role_name = get_collaborator_permission(inst_token, org, repo, reviewer_login)
+        perm, role_name = get_collaborator_permission(inst_token, org, repo, reviewer_login, perm_cache)
 
     conclusion, reason = evaluate_human_review(
         review=review,
@@ -688,6 +763,17 @@ def handle_pull_request_review(
     )
     if not conclusion:
         print(f"Skipping review {review_id} on {org}/{repo}#{pr_number}: {reason}")
+        return 0
+
+    latest_verdict = find_latest_authoritative_verdict_on_head(
+        inst_token, org, repo, pr_number, pr_author, live_head_sha, perm_cache
+    )
+    if latest_verdict and int(latest_verdict["review"].get("id") or 0) > review_id:
+        newer_id = int(latest_verdict["review"].get("id") or 0)
+        print(
+            f"Skipping review {review_id} on {org}/{repo}#{pr_number}: "
+            f"superseded on {live_head_sha[:12]} by newer authoritative review {newer_id}."
+        )
         return 0
 
     result = post_human_review_check_run(
@@ -752,32 +838,21 @@ def handle_workflow_run_fork_bridge(
         base_ref = str(((pr_data.get("base") or {}).get("ref")) or "")
         live_head_sha = str(((pr_data.get("head") or {}).get("sha")) or "")
 
-        reviews = list_all_pr_reviews(inst_token, org, repo, pr_number)
-        eligible: list[tuple[dict[str, Any], str, str]] = []
-        for review in reviews:
-            user = review.get("user") or {}
-            login = str(user.get("login") or "")
-            user_type = str(user.get("type") or "")
-            if user_type != "User" or not login or login.lower() == pr_author.lower():
-                continue
-            perm, role_name = get_collaborator_permission(inst_token, org, repo, login, perm_cache)
-            conclusion, _ = evaluate_human_review(
-                review=review,
-                pr_author=pr_author,
-                live_head_sha=live_head_sha,
-                reviewer_permission=perm,
-            )
-            if conclusion:
-                eligible.append((review, conclusion, role_name))
-
-        if not eligible:
-            print(f"No eligible human maintainer review on head {live_head_sha[:12]} for {org}/{repo}#{pr_number}.")
+        latest_verdict = find_latest_authoritative_verdict_on_head(
+            inst_token, org, repo, pr_number, pr_author, live_head_sha, perm_cache
+        )
+        if not latest_verdict:
+            print(f"No authoritative review on head {live_head_sha[:12]} for {org}/{repo}#{pr_number}.")
             continue
 
-        latest_review, latest_conclusion, latest_role = max(
-            eligible,
-            key=lambda item: int(item[0].get("id") or 0),
-        )
+        if latest_verdict["is_bot"]:
+            bot_review_id = int(latest_verdict["review"].get("id") or 0)
+            print(
+                f"Latest authoritative review on {live_head_sha[:12]} for {org}/{repo}#{pr_number} "
+                f"is {EXPECTED_BOT_LOGIN} review {bot_review_id}; preserving bot check run."
+            )
+            continue
+
         result = post_human_review_check_run(
             inst_token=inst_token,
             org=org,
@@ -785,9 +860,9 @@ def handle_workflow_run_fork_bridge(
             pr_number=pr_number,
             base_ref=base_ref,
             live_head_sha=live_head_sha,
-            review=latest_review,
-            conclusion=latest_conclusion,
-            role_name=latest_role,
+            review=latest_verdict["review"],
+            conclusion=str(latest_verdict["conclusion"]),
+            role_name=str(latest_verdict["role_name"]),
         )
         print(json.dumps(result, indent=2))
     return 0

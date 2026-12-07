@@ -426,6 +426,194 @@ class ApiBoundaryFailClosedTest(unittest.TestCase):
             )
             self.assertEqual(rc, 0)
 
+    def test_get_collaborator_permission_returns_none_on_404_and_propagates_5xx_or_network_errors(self) -> None:
+        with mock.patch.object(
+            carryover,
+            "api_request",
+            side_effect=carryover.GitHubApiError("Not found", status_code=404),
+        ):
+            cache: dict[str, tuple[str, str]] = {}
+            self.assertEqual(
+                carryover.get_collaborator_permission("tok", "PhrameCMS", "core", "ghost", cache),
+                ("none", "none"),
+            )
+            self.assertEqual(cache["ghost"], ("none", "none"))
+
+        with mock.patch.object(
+            carryover,
+            "api_request",
+            side_effect=carryover.GitHubApiError("Rate limited", status_code=429),
+        ):
+            with self.assertRaises(carryover.GitHubApiError):
+                carryover.get_collaborator_permission("tok", "PhrameCMS", "core", "maintainer")
+
+        with mock.patch.object(
+            carryover,
+            "api_request",
+            side_effect=carryover.GitHubApiError("Network timeout", status_code=None),
+        ):
+            with self.assertRaises(carryover.GitHubApiError):
+                carryover.get_collaborator_permission("tok", "PhrameCMS", "core", "maintainer")
+
+    def test_handle_pull_request_review_posts_approved_changes_requested_and_skips_duplicates_or_superseded(self) -> None:
+        head_sha = "a" * 40
+        fp = "diff-v1:" + "d" * 64
+
+        # 1. Human APPROVED posts success + external_id=diff-v1:...
+        posted: list[dict[str, object]] = []
+
+        def fake_api_approved(_tok: str, method: str, path: str, payload: dict[str, object] | None = None, **_kw: object) -> object:
+            if method == "GET" and path == "/repos/PhrameCMS/core/pulls/15":
+                return {
+                    "state": "open",
+                    "user": {"login": "contributor"},
+                    "base": {"ref": "main"},
+                    "head": {"sha": head_sha},
+                }
+            if method == "GET" and path == "/repos/PhrameCMS/core/pulls/15/reviews/101":
+                return {
+                    "id": 101,
+                    "state": "APPROVED",
+                    "commit_id": head_sha,
+                    "user": {"login": "maintainer", "type": "User"},
+                }
+            if method == "POST" and path == "/repos/PhrameCMS/core/check-runs":
+                assert payload is not None
+                posted.append(payload)
+                return {"id": 901, "html_url": "https://example.test/runs/901"}
+            raise AssertionError(f"Unexpected call: {method} {path}")
+
+        with mock.patch.object(carryover, "api_request", side_effect=fake_api_approved), mock.patch.object(
+            carryover, "get_collaborator_permission", return_value=("write", "maintain")
+        ), mock.patch.object(
+            carryover,
+            "list_all_pr_reviews",
+            return_value=[{"id": 101, "state": "APPROVED", "commit_id": head_sha, "user": {"login": "maintainer", "type": "User"}}],
+        ), mock.patch.object(
+            carryover, "find_latest_bot_check_run", return_value=None
+        ), mock.patch.object(
+            carryover, "compute_pr_diff_fingerprint", return_value=fp
+        ):
+            rc = carryover.handle_pull_request_review(
+                inst_token="tok", org="PhrameCMS", repo="core", pr_number=15, review_id=101
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(posted), 1)
+            self.assertEqual(posted[0]["conclusion"], "success")
+            self.assertEqual(posted[0]["external_id"], fp)
+
+        # 2. Duplicate Review ID already recorded on head -> idempotent skip (no POST)
+        with mock.patch.object(carryover, "find_latest_bot_check_run", return_value={
+            "conclusion": "success",
+            "output": {"summary": "Review ID: `101`"},
+        }), mock.patch.object(carryover, "api_request") as mock_post:
+            res = carryover.post_human_review_check_run(
+                inst_token="tok",
+                org="PhrameCMS",
+                repo="core",
+                pr_number=15,
+                base_ref="main",
+                live_head_sha=head_sha,
+                review={"id": 101, "user": {"login": "maintainer"}},
+                conclusion="success",
+                role_name="maintain",
+            )
+            self.assertTrue(res.get("skipped"))
+            mock_post.assert_not_called()
+
+        # 3. Human CHANGES_REQUESTED posts action_required without external_id
+        posted_cr: list[dict[str, object]] = []
+        with mock.patch.object(carryover, "find_latest_bot_check_run", return_value=None), mock.patch.object(
+            carryover,
+            "api_request",
+            side_effect=lambda _t, m, p, payload=None, **_k: (posted_cr.append(payload) or {"id": 902, "html_url": "https://example.test/runs/902"}),
+        ):
+            carryover.post_human_review_check_run(
+                inst_token="tok",
+                org="PhrameCMS",
+                repo="core",
+                pr_number=15,
+                base_ref="main",
+                live_head_sha=head_sha,
+                review={"id": 102, "user": {"login": "maintainer"}},
+                conclusion="action_required",
+                role_name="admin",
+            )
+            self.assertEqual(len(posted_cr), 1)
+            self.assertEqual(posted_cr[0]["conclusion"], "action_required")
+            self.assertNotIn("external_id", posted_cr[0])
+
+        # 4. Out-of-order / superseded review (newer bot review id=200 exists) -> skipped (no POST)
+        posted_stale: list[dict[str, object]] = []
+        with mock.patch.object(carryover, "api_request", side_effect=fake_api_approved), mock.patch.object(
+            carryover, "get_collaborator_permission", return_value=("write", "maintain")
+        ), mock.patch.object(
+            carryover,
+            "list_all_pr_reviews",
+            return_value=[
+                {"id": 101, "state": "APPROVED", "commit_id": head_sha, "user": {"login": "maintainer", "type": "User"}},
+                {"id": 200, "state": "CHANGES_REQUESTED", "commit_id": head_sha, "user": {"login": "phramecms-ai-reviewer[bot]", "type": "Bot"}},
+            ],
+        ), mock.patch.object(
+            carryover, "post_human_review_check_run", side_effect=lambda **_k: posted_stale.append({})
+        ):
+            rc = carryover.handle_pull_request_review(
+                inst_token="tok", org="PhrameCMS", repo="core", pr_number=15, review_id=101
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(posted_stale, [])
+
+    def test_fork_bridge_preserves_newer_bot_review_and_posts_newer_human_review(self) -> None:
+        head_sha = "b" * 40
+        open_pr = {
+            "number": 42,
+            "user": {"login": "fork-dev"},
+            "base": {"ref": "main"},
+            "head": {"sha": head_sha},
+        }
+
+        # Case A: Human approved (id=100), then bot posted CHANGES_REQUESTED (id=200) -> MUST NOT overwrite bot check run!
+        with mock.patch.object(carryover, "find_open_prs_by_head_sha", return_value=[open_pr]), mock.patch.object(
+            carryover,
+            "list_all_pr_reviews",
+            return_value=[
+                {"id": 100, "state": "APPROVED", "commit_id": head_sha, "user": {"login": "maintainer", "type": "User"}},
+                {"id": 200, "state": "CHANGES_REQUESTED", "commit_id": head_sha, "user": {"login": "phramecms-ai-reviewer[bot]", "type": "Bot"}},
+            ],
+        ), mock.patch.object(
+            carryover, "get_collaborator_permission", return_value=("admin", "admin")
+        ), mock.patch.object(
+            carryover, "post_human_review_check_run"
+        ) as mock_post_human:
+            rc = carryover.handle_workflow_run_fork_bridge(
+                inst_token="tok", org="PhrameCMS", repo="core", head_sha=head_sha
+            )
+            self.assertEqual(rc, 0)
+            mock_post_human.assert_not_called()
+
+        # Case B: Bot posted CHANGES_REQUESTED (id=100), then human maintainer approved (id=200) -> posts success!
+        with mock.patch.object(carryover, "find_open_prs_by_head_sha", return_value=[open_pr]), mock.patch.object(
+            carryover,
+            "list_all_pr_reviews",
+            return_value=[
+                {"id": 100, "state": "CHANGES_REQUESTED", "commit_id": head_sha, "user": {"login": "phramecms-ai-reviewer[bot]", "type": "Bot"}},
+                {"id": 200, "state": "APPROVED", "commit_id": head_sha, "user": {"login": "maintainer", "type": "User"}},
+            ],
+        ), mock.patch.object(
+            carryover, "get_collaborator_permission", return_value=("write", "maintain")
+        ), mock.patch.object(
+            carryover, "post_human_review_check_run", return_value={"ok": True}
+        ) as mock_post_human:
+            rc = carryover.handle_workflow_run_fork_bridge(
+                inst_token="tok", org="PhrameCMS", repo="core", head_sha=head_sha
+            )
+            self.assertEqual(rc, 0)
+            mock_post_human.assert_called_once()
+            kwargs = mock_post_human.call_args.kwargs
+            self.assertEqual(kwargs["conclusion"], "success")
+            self.assertEqual(kwargs["review"]["id"], 200)
+            self.assertEqual(kwargs["role_name"], "maintain")
+
 
 if __name__ == "__main__":
     unittest.main()

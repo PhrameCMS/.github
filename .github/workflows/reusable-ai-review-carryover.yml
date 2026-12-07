@@ -13,6 +13,10 @@ permissions: {}
 jobs:
   carryover:
     name: Sync & Carry Over AI Code Review
+    if: >-
+      github.event_name != 'pull_request_review' ||
+      (github.event.review.user.type == 'User' &&
+      (github.event.review.state == 'approved' || github.event.review.state == 'changes_requested'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
