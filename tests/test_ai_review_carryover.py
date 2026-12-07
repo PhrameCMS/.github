@@ -141,7 +141,19 @@ class EvaluateCarryoverTest(unittest.TestCase):
     def test_allows_carryover_when_approved_and_fingerprint_matches(self) -> None:
         fp = "diff-v1:" + "a" * 64
         ok, _ = carryover.evaluate_carryover(
-            bot_reviews=[{"id": 10, "state": "APPROVED"}],
+            authoritative_reviews=[{"id": 10, "state": "APPROVED"}],
+            prior_check_run={"conclusion": "success", "external_id": fp},
+            current_fingerprint=fp,
+        )
+        self.assertTrue(ok)
+
+    def test_allows_carryover_when_human_approval_supersedes_earlier_changes_requested(self) -> None:
+        fp = "diff-v1:" + "a" * 64
+        ok, _ = carryover.evaluate_carryover(
+            authoritative_reviews=[
+                {"id": 10, "state": "CHANGES_REQUESTED"},
+                {"id": 20, "state": "APPROVED"},
+            ],
             prior_check_run={"conclusion": "success", "external_id": fp},
             current_fingerprint=fp,
         )
@@ -150,16 +162,25 @@ class EvaluateCarryoverTest(unittest.TestCase):
     def test_allows_carryover_even_if_github_dismissed_review_on_rebase_when_check_and_fp_match(self) -> None:
         fp = "diff-v1:" + "a" * 64
         ok, _ = carryover.evaluate_carryover(
-            bot_reviews=[{"id": 10, "state": "DISMISSED"}],
+            authoritative_reviews=[{"id": 10, "state": "DISMISSED"}],
             prior_check_run={"conclusion": "success", "external_id": fp},
             current_fingerprint=fp,
         )
         self.assertTrue(ok)
 
+    def test_blocks_when_no_authoritative_reviews(self) -> None:
+        fp = "diff-v1:" + "a" * 64
+        ok, _ = carryover.evaluate_carryover(
+            authoritative_reviews=[],
+            prior_check_run={"conclusion": "success", "external_id": fp},
+            current_fingerprint=fp,
+        )
+        self.assertFalse(ok)
+
     def test_blocks_when_latest_review_is_changes_requested(self) -> None:
         fp = "diff-v1:" + "a" * 64
         ok, _ = carryover.evaluate_carryover(
-            bot_reviews=[
+            authoritative_reviews=[
                 {"id": 10, "state": "APPROVED"},
                 {"id": 20, "state": "CHANGES_REQUESTED"},
             ],
@@ -170,7 +191,7 @@ class EvaluateCarryoverTest(unittest.TestCase):
 
     def test_blocks_when_fingerprint_differs(self) -> None:
         ok, _ = carryover.evaluate_carryover(
-            bot_reviews=[{"id": 10, "state": "APPROVED"}],
+            authoritative_reviews=[{"id": 10, "state": "APPROVED"}],
             prior_check_run={"conclusion": "success", "external_id": "diff-v1:" + "a" * 64},
             current_fingerprint="diff-v1:" + "b" * 64,
         )
@@ -178,7 +199,7 @@ class EvaluateCarryoverTest(unittest.TestCase):
 
     def test_blocks_legacy_check_run_without_fingerprint(self) -> None:
         ok, _ = carryover.evaluate_carryover(
-            bot_reviews=[{"id": 10, "state": "APPROVED"}],
+            authoritative_reviews=[{"id": 10, "state": "APPROVED"}],
             prior_check_run={"conclusion": "success", "external_id": ""},
             current_fingerprint="diff-v1:" + "a" * 64,
         )
@@ -187,12 +208,12 @@ class EvaluateCarryoverTest(unittest.TestCase):
     def test_blocks_when_prior_check_missing_or_failed(self) -> None:
         fp = "diff-v1:" + "a" * 64
         ok_missing, _ = carryover.evaluate_carryover(
-            bot_reviews=[{"id": 10, "state": "APPROVED"}],
+            authoritative_reviews=[{"id": 10, "state": "APPROVED"}],
             prior_check_run=None,
             current_fingerprint=fp,
         )
         ok_failed, _ = carryover.evaluate_carryover(
-            bot_reviews=[{"id": 10, "state": "APPROVED"}],
+            authoritative_reviews=[{"id": 10, "state": "APPROVED"}],
             prior_check_run={"conclusion": "action_required", "external_id": fp},
             current_fingerprint=fp,
         )
@@ -202,11 +223,89 @@ class EvaluateCarryoverTest(unittest.TestCase):
     def test_blocks_when_current_fingerprint_unavailable(self) -> None:
         fp = "diff-v1:" + "a" * 64
         ok, _ = carryover.evaluate_carryover(
-            bot_reviews=[{"id": 10, "state": "APPROVED"}],
+            authoritative_reviews=[{"id": 10, "state": "APPROVED"}],
             prior_check_run={"conclusion": "success", "external_id": fp},
             current_fingerprint=None,
         )
         self.assertFalse(ok)
+
+
+class EvaluateHumanReviewTest(unittest.TestCase):
+    HEAD = "a" * 40
+
+    def test_human_maintainer_approval_returns_success(self) -> None:
+        for perm in ("write", "admin"):
+            conclusion, _ = carryover.evaluate_human_review(
+                review={
+                    "user": {"login": "maintainer", "type": "User"},
+                    "state": "APPROVED",
+                    "commit_id": self.HEAD,
+                },
+                pr_author="contributor",
+                live_head_sha=self.HEAD,
+                reviewer_permission=perm,
+            )
+            self.assertEqual(conclusion, "success")
+
+    def test_human_maintainer_changes_requested_returns_action_required(self) -> None:
+        conclusion, _ = carryover.evaluate_human_review(
+            review={
+                "user": {"login": "maintainer", "type": "User"},
+                "state": "CHANGES_REQUESTED",
+                "commit_id": self.HEAD,
+            },
+            pr_author="contributor",
+            live_head_sha=self.HEAD,
+            reviewer_permission="write",
+        )
+        self.assertEqual(conclusion, "action_required")
+
+    def test_rejects_self_review_bots_commented_low_perm_and_stale_commit(self) -> None:
+        cases = [
+            # Self review (case-insensitive)
+            (
+                {"user": {"login": "Alice", "type": "User"}, "state": "APPROVED", "commit_id": self.HEAD},
+                "alice",
+                "admin",
+            ),
+            # Bot review
+            (
+                {"user": {"login": "phramecms-ai-reviewer[bot]", "type": "Bot"}, "state": "APPROVED", "commit_id": self.HEAD},
+                "alice",
+                "admin",
+            ),
+            # Comment-only review
+            (
+                {"user": {"login": "bob", "type": "User"}, "state": "COMMENTED", "commit_id": self.HEAD},
+                "alice",
+                "admin",
+            ),
+            # Read-only / triage / non-collaborator
+            (
+                {"user": {"login": "bob", "type": "User"}, "state": "APPROVED", "commit_id": self.HEAD},
+                "alice",
+                "read",
+            ),
+            (
+                {"user": {"login": "bob", "type": "User"}, "state": "APPROVED", "commit_id": self.HEAD},
+                "alice",
+                "none",
+            ),
+            # Stale commit_id
+            (
+                {"user": {"login": "bob", "type": "User"}, "state": "APPROVED", "commit_id": "b" * 40},
+                "alice",
+                "admin",
+            ),
+        ]
+        for review, author, perm in cases:
+            conclusion, _ = carryover.evaluate_human_review(
+                review=review,
+                pr_author=author,
+                live_head_sha=self.HEAD,
+                reviewer_permission=perm,
+            )
+            self.assertIsNone(conclusion, f"Expected None for case {review} / {perm}")
 
 
 class ApiBoundaryFailClosedTest(unittest.TestCase):
@@ -272,6 +371,60 @@ class ApiBoundaryFailClosedTest(unittest.TestCase):
             }
             app = carryover.verify_app_identity("jwt")
             self.assertEqual(app["slug"], "phramecms-ai-reviewer")
+
+    def test_list_authoritative_reviews_includes_human_maintainers_and_bot_only(self) -> None:
+        reviews = [
+            {"id": 1, "state": "APPROVED", "user": {"login": "outsider", "type": "User"}},
+            {"id": 2, "state": "APPROVED", "user": {"login": "pr-author", "type": "User"}},
+            {"id": 3, "state": "APPROVED", "user": {"login": "maintainer", "type": "User"}},
+            {"id": 4, "state": "APPROVED", "user": {"login": "phramecms-ai-reviewer[bot]", "type": "Bot"}},
+            {"id": 5, "state": "COMMENTED", "user": {"login": "maintainer", "type": "User"}},
+        ]
+        with mock.patch.object(carryover, "list_all_pr_reviews", return_value=reviews), mock.patch.object(
+            carryover,
+            "get_collaborator_permission",
+            side_effect=lambda _t, _o, _r, user, _c: ("write", "maintain") if user == "maintainer" else ("read", "read"),
+        ):
+            result = carryover.list_authoritative_reviews("tok", "PhrameCMS", "core", 11, "pr-author")
+            self.assertEqual([r["id"] for r in result], [3, 4])
+
+    def test_fork_pr_rebase_carryover_succeeds_without_repo_match_restriction(self) -> None:
+        before_sha = "1" * 40
+        head_sha = "2" * 40
+        fp = "diff-v1:" + "c" * 64
+
+        def fake_api(_tok: str, method: str, path: str, payload: dict[str, object] | None = None, **_kw: object) -> object:
+            if method == "GET" and path == "/repos/PhrameCMS/core/pulls/99":
+                return {
+                    "state": "open",
+                    "user": {"login": "fork-contributor"},
+                    "base": {"ref": "main"},
+                    "head": {"sha": head_sha, "repo": {"full_name": "fork-contributor/core"}},
+                }
+            if method == "POST" and path == "/repos/PhrameCMS/core/check-runs":
+                assert payload is not None
+                self.assertEqual(payload["head_sha"], head_sha)
+                self.assertEqual(payload["conclusion"], "success")
+                self.assertEqual(payload["external_id"], fp)
+                return {"id": 555, "html_url": "https://example.test/runs/555"}
+            raise AssertionError(f"Unexpected API call: {method} {path}")
+
+        with mock.patch.object(carryover, "api_request", side_effect=fake_api), mock.patch.object(
+            carryover, "find_latest_bot_check_run", side_effect=[None, {"conclusion": "success", "external_id": fp}]
+        ), mock.patch.object(
+            carryover, "list_authoritative_reviews", return_value=[{"id": 77, "state": "APPROVED"}]
+        ), mock.patch.object(
+            carryover, "compute_pr_diff_fingerprint", return_value=fp
+        ):
+            rc = carryover.handle_synchronize(
+                inst_token="tok",
+                org="PhrameCMS",
+                repo="core",
+                pr_number=99,
+                before_sha=before_sha,
+                head_sha=head_sha,
+            )
+            self.assertEqual(rc, 0)
 
 
 if __name__ == "__main__":

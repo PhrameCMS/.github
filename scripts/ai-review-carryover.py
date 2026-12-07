@@ -1,15 +1,32 @@
 #!/usr/bin/env python3
-"""Carry forward a `phramecms-ai-reviewer[bot]` `AI Code Review` Check Run across
-clean rebases or base-branch merges ONLY when the canonical PR diff is byte-for-byte
-unchanged.
+"""Synchronize human maintainer PR reviews and carry forward `AI Code Review` Check Runs
+across clean rebases / base-branch merges for both same-repo and external fork PRs.
+
+Supported GitHub Actions events:
+1. `pull_request_target` (`synchronize`):
+   Carries forward a prior `success` `AI Code Review` Check Run (from either
+   `phramecms-ai-reviewer[bot]` or a human maintainer with write/maintain/admin
+   permission) ONLY when the canonical PR diff (`diff-v1:<sha256>`) is byte-for-byte
+   unchanged and the latest authoritative review is not `CHANGES_REQUESTED`.
+2. `pull_request_review` (`submitted`):
+   When a human reviewer (`user.type == "User"`, not the PR author) with
+   `write`/`maintain`/`admin` permission submits `APPROVED` or `CHANGES_REQUESTED`
+   on the PR's current head commit, posts the corresponding `AI Code Review` Check Run
+   (`success` with `diff-v1:<sha256>` external_id, or `action_required`).
+3. `workflow_run` (fork PR bridge for `pull_request_review`):
+   Because GitHub withholds secrets from `pull_request_review` on external forks,
+   this bridge runs on `main` with secrets, locates the open PR(s) matching
+   `workflow_run.head_sha` via the live GitHub API, and applies the exact same
+   human maintainer review check without reading any fork code or artifacts.
 
 Security invariants:
-1. Runs from the trusted base branch via `pull_request_target` without checking out
-   or executing any code from the target Pull Request.
+1. Never checks out or executes code from any target PR (same-repo or fork).
 2. Verifies via `GET /app` that the GitHub App is `phramecms-ai-reviewer` owned by
    `PhrameCMS` with `contents != write` before minting a repository-scoped token
    with only `contents: read`, `pull_requests: read`, `checks: write`, `metadata: read`.
-3. Fails closed on any diff change, conflict resolution, `CHANGES_REQUESTED` review,
+3. Verifies human reviewer permissions directly via GitHub's collaborator permission API
+   (`permission in {"admin", "write"}`, which covers `write`, `maintain`, and `admin`).
+4. Fails closed on any diff change, conflict resolution, `CHANGES_REQUESTED` review,
    missing `diff-v1:` fingerprint, empty diff, or >=300-file / oversized diff.
 """
 
@@ -37,6 +54,7 @@ EXPECTED_BOT_LOGIN = f"{EXPECTED_APP_SLUG}[bot]"
 CHECK_RUN_NAME = "AI Code Review"
 FINGERPRINT_PREFIX = "diff-v1:"
 MAX_COMPARE_FILES = 300
+ALLOWED_HUMAN_PERMISSIONS = {"admin", "write"}
 
 REPO_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -99,7 +117,7 @@ def api_request(
             "Accept": accept,
             "X-GitHub-Api-Version": API_VERSION,
             "Content-Type": "application/json",
-            "User-Agent": "PhrameCMS-AI-Reviewer-Carryover/1.0",
+            "User-Agent": "PhrameCMS-AI-Reviewer-Carryover/2.0",
         },
     )
     try:
@@ -263,8 +281,43 @@ def mint_installation_token(jwt_token: str, org: str, repo: str) -> str:
     return token
 
 
-def list_bot_reviews(token: str, org: str, repo: str, pr_number: int) -> list[dict[str, Any]]:
-    bot_reviews: list[dict[str, Any]] = []
+def get_collaborator_permission(
+    token: str,
+    org: str,
+    repo: str,
+    username: str,
+    cache: dict[str, tuple[str, str]] | None = None,
+) -> tuple[str, str]:
+    """Return `(permission, role_name)` for a repository collaborator.
+
+    In GitHub's REST API, `write`, `maintain`, and `admin` roles return
+    `permission` in `{"write", "admin"}` (`maintain` maps to `permission="write"`
+    with `role_name="maintain"`), while `triage`/`read` return `"read"` and
+    non-collaborators return `"none"`.
+    """
+    key = username.lower()
+    if cache is not None and key in cache:
+        return cache[key]
+
+    encoded_user = urllib.parse.quote(username, safe="")
+    try:
+        data = api_request(token, "GET", f"/repos/{org}/{repo}/collaborators/{encoded_user}/permission")
+    except RuntimeError:
+        result = ("none", "none")
+        if cache is not None:
+            cache[key] = result
+        return result
+
+    perm = str(data.get("permission") or "none").lower() if isinstance(data, dict) else "none"
+    role = str(data.get("role_name") or perm).lower() if isinstance(data, dict) else perm
+    result = (perm, role)
+    if cache is not None:
+        cache[key] = result
+    return result
+
+
+def list_all_pr_reviews(token: str, org: str, repo: str, pr_number: int) -> list[dict[str, Any]]:
+    reviews: list[dict[str, Any]] = []
     page = 1
     while True:
         batch = api_request(
@@ -275,14 +328,41 @@ def list_bot_reviews(token: str, org: str, repo: str, pr_number: int) -> list[di
         if not isinstance(batch, list) or not batch:
             break
         for review in batch:
-            login = ((review.get("user") or {}).get("login")) if isinstance(review, dict) else None
-            state = review.get("state") if isinstance(review, dict) else None
-            if login == EXPECTED_BOT_LOGIN and state in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
-                bot_reviews.append(review)
+            if isinstance(review, dict):
+                reviews.append(review)
         if len(batch) < 100:
             break
         page += 1
-    return bot_reviews
+    return reviews
+
+
+def list_authoritative_reviews(
+    token: str,
+    org: str,
+    repo: str,
+    pr_number: int,
+    pr_author: str,
+    perm_cache: dict[str, tuple[str, str]] | None = None,
+) -> list[dict[str, Any]]:
+    """Return reviews authored by `phramecms-ai-reviewer[bot]` or human maintainers."""
+    if perm_cache is None:
+        perm_cache = {}
+    authoritative: list[dict[str, Any]] = []
+    for review in list_all_pr_reviews(token, org, repo, pr_number):
+        state = review.get("state")
+        if state not in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
+            continue
+        user = review.get("user") or {}
+        login = str(user.get("login") or "")
+        user_type = str(user.get("type") or "")
+        if login == EXPECTED_BOT_LOGIN:
+            authoritative.append(review)
+            continue
+        if user_type == "User" and login and login.lower() != pr_author.lower():
+            perm, _ = get_collaborator_permission(token, org, repo, login, perm_cache)
+            if perm in ALLOWED_HUMAN_PERMISSIONS:
+                authoritative.append(review)
+    return authoritative
 
 
 def find_latest_bot_check_run(
@@ -314,17 +394,17 @@ def find_latest_bot_check_run(
 
 def evaluate_carryover(
     *,
-    bot_reviews: list[dict[str, Any]],
+    authoritative_reviews: list[dict[str, Any]],
     prior_check_run: dict[str, Any] | None,
     current_fingerprint: str | None,
 ) -> tuple[bool, str]:
-    """Pure decision function for unit testing and runtime enforcement."""
-    if not bot_reviews:
-        return False, "No prior phramecms-ai-reviewer[bot] review found on this PR."
+    """Pure decision function for rebase carryover."""
+    if not authoritative_reviews:
+        return False, "No prior authoritative (bot or human maintainer) review found on this PR."
 
-    latest_review = max(bot_reviews, key=lambda r: int(r.get("id") or 0))
+    latest_review = max(authoritative_reviews, key=lambda r: int(r.get("id") or 0))
     if latest_review.get("state") == "CHANGES_REQUESTED":
-        return False, "Latest phramecms-ai-reviewer[bot] review is CHANGES_REQUESTED."
+        return False, "Latest authoritative review is CHANGES_REQUESTED."
 
     if not prior_check_run:
         return False, "Previous head commit has no completed AI Code Review check run."
@@ -351,62 +431,165 @@ def evaluate_carryover(
     if current_fingerprint != prior_fp:
         return (
             False,
-            f"PR diff changed (`{prior_fp[:20]}...` -> `{current_fingerprint[:20]}...`); fresh AI Code Review required.",
+            f"PR diff changed (`{prior_fp[:20]}...` -> `{current_fingerprint[:20]}...`); fresh review required.",
         )
 
     return True, f"Canonical PR diff unchanged (`{current_fingerprint}`)."
 
 
-def main() -> int:
-    app_id = os.environ.get("AI_REVIEWER_APP_ID", "").strip()
-    private_key = os.environ.get("AI_REVIEWER_PRIVATE_KEY", "").strip()
-    org = os.environ.get("TARGET_ORG", "").strip()
-    repo = os.environ.get("TARGET_REPO", "").strip()
-    pr_raw = os.environ.get("PR_NUMBER", "").strip()
-    before_sha = os.environ.get("BEFORE_SHA", "").strip()
-    head_sha = os.environ.get("HEAD_SHA", "").strip()
+def evaluate_human_review(
+    *,
+    review: dict[str, Any],
+    pr_author: str,
+    live_head_sha: str,
+    reviewer_permission: str,
+) -> tuple[str | None, str]:
+    """Pure decision function for human maintainer `pull_request_review` events.
 
-    if not app_id or not private_key:
-        print(
-            "::notice::AI_REVIEWER_APP_ID or AI_REVIEWER_PRIVATE_KEY secret is not configured; "
-            "skipping AI Code Review carryover."
+    Returns `(conclusion, reason)` where `conclusion` is `"success"`,
+    `"action_required"`, or `None` (ignore review).
+    """
+    user = review.get("user") or {}
+    login = str(user.get("login") or "")
+    user_type = str(user.get("type") or "")
+    state = str(review.get("state") or "")
+    commit_id = str(review.get("commit_id") or "")
+
+    if user_type != "User" or not login:
+        return None, f"Ignoring non-human review from `{login or 'unknown'}` (type=`{user_type}`)."
+
+    if login.lower() == pr_author.lower():
+        return None, f"Ignoring self-review from PR author `@{login}`."
+
+    if state not in {"APPROVED", "CHANGES_REQUESTED"}:
+        return None, f"Ignoring review state `{state}` from `@{login}`."
+
+    if reviewer_permission.lower() not in ALLOWED_HUMAN_PERMISSIONS:
+        return (
+            None,
+            f"Ignoring review from `@{login}` with insufficient repository permission `{reviewer_permission}`.",
         )
-        return 0
 
-    if org != EXPECTED_ORG:
-        raise RuntimeError(f"Refusing to run for unexpected org `{org}` (expected `{EXPECTED_ORG}`).")
-    if not repo or not REPO_RE.match(repo) or ".." in repo:
-        raise RuntimeError(f"Invalid TARGET_REPO: `{repo}`.")
-    if not pr_raw.isdigit() or int(pr_raw) < 1:
-        raise RuntimeError(f"Invalid PR_NUMBER: `{pr_raw}`.")
-    pr_number = int(pr_raw)
+    if commit_id != live_head_sha:
+        return (
+            None,
+            f"Ignoring stale review on `{commit_id[:12]}` (PR head is `{live_head_sha[:12]}`).",
+        )
+
+    if state == "APPROVED":
+        return "success", f"Human maintainer `@{login}` approved `{live_head_sha[:12]}`."
+
+    return "action_required", f"Human maintainer `@{login}` requested changes on `{live_head_sha[:12]}`."
+
+
+def post_human_review_check_run(
+    *,
+    inst_token: str,
+    org: str,
+    repo: str,
+    pr_number: int,
+    base_ref: str,
+    live_head_sha: str,
+    review: dict[str, Any],
+    conclusion: str,
+    role_name: str,
+) -> dict[str, Any]:
+    review_id = int(review.get("id") or 0)
+    reviewer_login = str((review.get("user") or {}).get("login") or "")
+    review_marker = f"Review ID: `{review_id}`"
+
+    existing = find_latest_bot_check_run(inst_token, org, repo, live_head_sha)
+    if existing:
+        existing_summary = str(((existing.get("output") or {}).get("summary")) or "")
+        if review_marker in existing_summary and existing.get("conclusion") == conclusion:
+            return {"ok": True, "skipped": True, "reason": f"Review {review_id} already recorded on {live_head_sha[:12]}."}
+
+    diff_fp: str | None = None
+    check_payload: dict[str, Any] = {
+        "name": CHECK_RUN_NAME,
+        "head_sha": live_head_sha,
+        "status": "completed",
+        "conclusion": conclusion,
+    }
+
+    if conclusion == "success":
+        if base_ref:
+            diff_fp = compute_pr_diff_fingerprint(inst_token, org, repo, base_ref, live_head_sha)
+            if diff_fp:
+                check_payload["external_id"] = diff_fp
+        title = f"Approved PR #{pr_number} ({live_head_sha[:12]}) by @{reviewer_login}"
+        fp_line = (
+            f"- **Canonical Diff Fingerprint**: `{diff_fp}`\n"
+            if diff_fp
+            else "- **Canonical Diff Fingerprint**: *unavailable (empty or >=300 files; clean-rebase carryover disabled)*\n"
+        )
+        summary = (
+            f"## Human Maintainer Review\n\n"
+            f"- **Verdict**: `APPROVED`\n"
+            f"- **Reviewer**: `@{reviewer_login}` (role: `{role_name}`)\n"
+            f"- **Reviewed Commit**: `{live_head_sha[:12]}`\n"
+            f"- **{review_marker}**\n"
+            f"{fp_line}"
+        )
+    else:
+        title = f"Changes requested on PR #{pr_number} ({live_head_sha[:12]}) by @{reviewer_login}"
+        summary = (
+            f"## Human Maintainer Review\n\n"
+            f"- **Verdict**: `CHANGES_REQUESTED`\n"
+            f"- **Reviewer**: `@{reviewer_login}` (role: `{role_name}`)\n"
+            f"- **Reviewed Commit**: `{live_head_sha[:12]}`\n"
+            f"- **{review_marker}**\n"
+        )
+
+    check_payload["output"] = {"title": title, "summary": summary}
+    check_result = api_request(
+        inst_token,
+        "POST",
+        f"/repos/{org}/{repo}/check-runs",
+        check_payload,
+    )
+    return {
+        "ok": True,
+        "mode": "human_review",
+        "repo": f"{org}/{repo}",
+        "pr": pr_number,
+        "head_sha": live_head_sha,
+        "reviewer": reviewer_login,
+        "role": role_name,
+        "review_id": review_id,
+        "conclusion": conclusion,
+        "diff_fingerprint": diff_fp,
+        "check_run_id": check_result.get("id"),
+        "check_url": check_result.get("html_url"),
+    }
+
+
+def handle_synchronize(
+    *,
+    inst_token: str,
+    org: str,
+    repo: str,
+    pr_number: int,
+    before_sha: str,
+    head_sha: str,
+) -> int:
     if not SHA_RE.match(before_sha) or not SHA_RE.match(head_sha):
         raise RuntimeError(f"Invalid BEFORE_SHA or HEAD_SHA (`{before_sha}` / `{head_sha}`).")
-
-    jwt_token = mint_jwt(app_id, private_key)
-    verify_app_identity(jwt_token)
-    inst_token = mint_installation_token(jwt_token, org, repo)
 
     pr_data = api_request(inst_token, "GET", f"/repos/{org}/{repo}/pulls/{pr_number}")
     if pr_data.get("state") != "open":
         print(f"PR #{pr_number} is not open; skipping carryover.")
         return 0
 
-    head_info = pr_data.get("head") or {}
-    base_info = pr_data.get("base") or {}
-    head_repo_full_name = (head_info.get("repo") or {}).get("full_name")
-    base_ref = base_info.get("ref")
-
-    if head_repo_full_name != f"{org}/{repo}":
-        print(f"Refusing carryover for external fork `{head_repo_full_name}`.")
-        return 0
+    pr_author = str(((pr_data.get("user") or {}).get("login")) or "")
+    base_ref = (pr_data.get("base") or {}).get("ref")
 
     existing_head_check = find_latest_bot_check_run(inst_token, org, repo, head_sha)
     if existing_head_check and existing_head_check.get("conclusion") == "success":
         print(f"Commit {head_sha[:12]} already has a green AI Code Review check run; nothing to do.")
         return 0
 
-    bot_reviews = list_bot_reviews(inst_token, org, repo, pr_number)
+    authoritative_reviews = list_authoritative_reviews(inst_token, org, repo, pr_number, pr_author)
     prior_check_run = find_latest_bot_check_run(inst_token, org, repo, before_sha)
     current_fp = (
         compute_pr_diff_fingerprint(inst_token, org, repo, base_ref, head_sha)
@@ -415,7 +598,7 @@ def main() -> int:
     )
 
     should_carry, reason = evaluate_carryover(
-        bot_reviews=bot_reviews,
+        authoritative_reviews=authoritative_reviews,
         prior_check_run=prior_check_run,
         current_fingerprint=current_fp,
     )
@@ -432,7 +615,7 @@ def main() -> int:
         f"- **New Head Commit**: `{head_sha[:12]}`\n"
         f"- **Canonical Diff Fingerprint**: `{current_fp}`\n\n"
         f"The canonical PR diff against `{base_ref}` is byte-for-byte unchanged after rebase / branch update, "
-        f"so the prior `phramecms-ai-reviewer[bot]` approval remains valid."
+        f"so the prior approval remains valid."
     )
 
     check_result = api_request(
@@ -456,6 +639,7 @@ def main() -> int:
         json.dumps(
             {
                 "ok": True,
+                "mode": "rebase_carryover",
                 "carried_over": True,
                 "repo": f"{org}/{repo}",
                 "pr": pr_number,
@@ -468,6 +652,208 @@ def main() -> int:
             indent=2,
         )
     )
+    return 0
+
+
+def handle_pull_request_review(
+    *,
+    inst_token: str,
+    org: str,
+    repo: str,
+    pr_number: int,
+    review_id: int,
+) -> int:
+    pr_data = api_request(inst_token, "GET", f"/repos/{org}/{repo}/pulls/{pr_number}")
+    if pr_data.get("state") != "open":
+        print(f"PR #{pr_number} is not open; ignoring review {review_id}.")
+        return 0
+
+    pr_author = str(((pr_data.get("user") or {}).get("login")) or "")
+    live_head_sha = str(((pr_data.get("head") or {}).get("sha")) or "")
+    base_ref = str(((pr_data.get("base") or {}).get("ref")) or "")
+
+    review = api_request(inst_token, "GET", f"/repos/{org}/{repo}/pulls/{pr_number}/reviews/{review_id}")
+    reviewer_login = str(((review.get("user") or {}).get("login")) or "")
+    reviewer_type = str(((review.get("user") or {}).get("type")) or "")
+
+    perm, role_name = ("none", "none")
+    if reviewer_type == "User" and reviewer_login and reviewer_login.lower() != pr_author.lower():
+        perm, role_name = get_collaborator_permission(inst_token, org, repo, reviewer_login)
+
+    conclusion, reason = evaluate_human_review(
+        review=review,
+        pr_author=pr_author,
+        live_head_sha=live_head_sha,
+        reviewer_permission=perm,
+    )
+    if not conclusion:
+        print(f"Skipping review {review_id} on {org}/{repo}#{pr_number}: {reason}")
+        return 0
+
+    result = post_human_review_check_run(
+        inst_token=inst_token,
+        org=org,
+        repo=repo,
+        pr_number=pr_number,
+        base_ref=base_ref,
+        live_head_sha=live_head_sha,
+        review=review,
+        conclusion=conclusion,
+        role_name=role_name,
+    )
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def find_open_prs_by_head_sha(
+    token: str,
+    org: str,
+    repo: str,
+    head_sha: str,
+) -> list[dict[str, Any]]:
+    matched: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        batch = api_request(
+            token,
+            "GET",
+            f"/repos/{org}/{repo}/pulls?state=open&per_page=100&page={page}",
+        )
+        if not isinstance(batch, list) or not batch:
+            break
+        for pr in batch:
+            if isinstance(pr, dict) and ((pr.get("head") or {}).get("sha")) == head_sha:
+                matched.append(pr)
+        if len(batch) < 100:
+            break
+        page += 1
+    return matched
+
+
+def handle_workflow_run_fork_bridge(
+    *,
+    inst_token: str,
+    org: str,
+    repo: str,
+    head_sha: str,
+) -> int:
+    if not SHA_RE.match(head_sha):
+        raise RuntimeError(f"Invalid HEAD_SHA for workflow_run bridge: `{head_sha}`.")
+
+    open_prs = find_open_prs_by_head_sha(inst_token, org, repo, head_sha)
+    if not open_prs:
+        print(f"No open PR found matching head SHA {head_sha[:12]}; nothing to do.")
+        return 0
+
+    perm_cache: dict[str, tuple[str, str]] = {}
+    for pr_data in open_prs:
+        pr_number = int(pr_data.get("number") or 0)
+        pr_author = str(((pr_data.get("user") or {}).get("login")) or "")
+        base_ref = str(((pr_data.get("base") or {}).get("ref")) or "")
+        live_head_sha = str(((pr_data.get("head") or {}).get("sha")) or "")
+
+        reviews = list_all_pr_reviews(inst_token, org, repo, pr_number)
+        eligible: list[tuple[dict[str, Any], str, str]] = []
+        for review in reviews:
+            user = review.get("user") or {}
+            login = str(user.get("login") or "")
+            user_type = str(user.get("type") or "")
+            if user_type != "User" or not login or login.lower() == pr_author.lower():
+                continue
+            perm, role_name = get_collaborator_permission(inst_token, org, repo, login, perm_cache)
+            conclusion, _ = evaluate_human_review(
+                review=review,
+                pr_author=pr_author,
+                live_head_sha=live_head_sha,
+                reviewer_permission=perm,
+            )
+            if conclusion:
+                eligible.append((review, conclusion, role_name))
+
+        if not eligible:
+            print(f"No eligible human maintainer review on head {live_head_sha[:12]} for {org}/{repo}#{pr_number}.")
+            continue
+
+        latest_review, latest_conclusion, latest_role = max(
+            eligible,
+            key=lambda item: int(item[0].get("id") or 0),
+        )
+        result = post_human_review_check_run(
+            inst_token=inst_token,
+            org=org,
+            repo=repo,
+            pr_number=pr_number,
+            base_ref=base_ref,
+            live_head_sha=live_head_sha,
+            review=latest_review,
+            conclusion=latest_conclusion,
+            role_name=latest_role,
+        )
+        print(json.dumps(result, indent=2))
+    return 0
+
+
+def main() -> int:
+    app_id = os.environ.get("AI_REVIEWER_APP_ID", "").strip()
+    private_key = os.environ.get("AI_REVIEWER_PRIVATE_KEY", "").strip()
+    event_name = os.environ.get("GITHUB_EVENT_NAME", "pull_request_target").strip()
+    org = os.environ.get("TARGET_ORG", "").strip()
+    repo = os.environ.get("TARGET_REPO", "").strip()
+    pr_raw = os.environ.get("PR_NUMBER", "").strip()
+    before_sha = os.environ.get("BEFORE_SHA", "").strip()
+    head_sha = os.environ.get("HEAD_SHA", "").strip()
+    review_id_raw = os.environ.get("REVIEW_ID", "").strip()
+
+    if not app_id or not private_key:
+        print(
+            "::notice::AI_REVIEWER_APP_ID or AI_REVIEWER_PRIVATE_KEY secret is not available in this event "
+            "(for fork pull_request_review runs, AI Review Fork Bridge handles it from main); skipping."
+        )
+        return 0
+
+    if org != EXPECTED_ORG:
+        raise RuntimeError(f"Refusing to run for unexpected org `{org}` (expected `{EXPECTED_ORG}`).")
+    if not repo or not REPO_RE.match(repo) or ".." in repo:
+        raise RuntimeError(f"Invalid TARGET_REPO: `{repo}`.")
+
+    jwt_token = mint_jwt(app_id, private_key)
+    verify_app_identity(jwt_token)
+    inst_token = mint_installation_token(jwt_token, org, repo)
+
+    if event_name == "workflow_run":
+        return handle_workflow_run_fork_bridge(
+            inst_token=inst_token,
+            org=org,
+            repo=repo,
+            head_sha=head_sha,
+        )
+
+    if not pr_raw.isdigit() or int(pr_raw) < 1:
+        raise RuntimeError(f"Invalid PR_NUMBER: `{pr_raw}`.")
+    pr_number = int(pr_raw)
+
+    if event_name == "pull_request_review":
+        if not review_id_raw.isdigit() or int(review_id_raw) < 1:
+            raise RuntimeError(f"Invalid REVIEW_ID: `{review_id_raw}`.")
+        return handle_pull_request_review(
+            inst_token=inst_token,
+            org=org,
+            repo=repo,
+            pr_number=pr_number,
+            review_id=int(review_id_raw),
+        )
+
+    if event_name == "pull_request_target":
+        return handle_synchronize(
+            inst_token=inst_token,
+            org=org,
+            repo=repo,
+            pr_number=pr_number,
+            before_sha=before_sha,
+            head_sha=head_sha,
+        )
+
+    print(f"Unsupported GITHUB_EVENT_NAME `{event_name}`; skipping.")
     return 0
 
 
