@@ -1,6 +1,7 @@
 import importlib.util
 import pathlib
 import unittest
+from unittest import mock
 
 SCRIPT_PATH = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "ai-review-carryover.py"
 SPEC = importlib.util.spec_from_file_location("ai_review_carryover", SCRIPT_PATH)
@@ -206,6 +207,71 @@ class EvaluateCarryoverTest(unittest.TestCase):
             current_fingerprint=None,
         )
         self.assertFalse(ok)
+
+
+class ApiBoundaryFailClosedTest(unittest.TestCase):
+    def test_compute_pr_diff_fingerprint_fails_closed_on_zero_or_300_files(self) -> None:
+        with mock.patch.object(carryover, "api_request") as mock_api:
+            mock_api.side_effect = [
+                {"object": {"sha": "a" * 40}},
+                {"files": []},
+            ]
+            self.assertIsNone(
+                carryover.compute_pr_diff_fingerprint("tok", "PhrameCMS", "core", "main", "b" * 40)
+            )
+
+            mock_api.side_effect = [
+                {"object": {"sha": "a" * 40}},
+                {"files": [{}] * 300},
+            ]
+            self.assertIsNone(
+                carryover.compute_pr_diff_fingerprint("tok", "PhrameCMS", "core", "main", "b" * 40)
+            )
+
+    def test_compute_pr_diff_fingerprint_fails_closed_on_http_406_diff(self) -> None:
+        with mock.patch.object(carryover, "api_request") as mock_api:
+            mock_api.side_effect = [
+                {"object": {"sha": "a" * 40}},
+                {"files": [{"filename": "src/Foo.php"}]},
+                RuntimeError("GitHub API HTTP 406"),
+            ]
+            self.assertIsNone(
+                carryover.compute_pr_diff_fingerprint("tok", "PhrameCMS", "core", "main", "b" * 40)
+            )
+
+    def test_verify_app_identity_rejects_wrong_slug_owner_or_contents_write(self) -> None:
+        with mock.patch.object(carryover, "api_request") as mock_api:
+            mock_api.return_value = {
+                "slug": "other-app",
+                "owner": {"login": "PhrameCMS"},
+                "permissions": {"contents": "read", "checks": "write"},
+            }
+            with self.assertRaisesRegex(RuntimeError, "IDENTITY MISMATCH"):
+                carryover.verify_app_identity("jwt")
+
+            mock_api.return_value = {
+                "slug": "phramecms-ai-reviewer",
+                "owner": {"login": "PhrameCMS"},
+                "permissions": {"contents": "write", "checks": "write"},
+            }
+            with self.assertRaisesRegex(RuntimeError, "PERMISSION INVARIANT VIOLATION"):
+                carryover.verify_app_identity("jwt")
+
+            mock_api.return_value = {
+                "slug": "phramecms-ai-reviewer",
+                "owner": {"login": "PhrameCMS"},
+                "permissions": {"contents": "read", "checks": "read"},
+            }
+            with self.assertRaisesRegex(RuntimeError, "MISSING PERMISSIONS"):
+                carryover.verify_app_identity("jwt")
+
+            mock_api.return_value = {
+                "slug": "phramecms-ai-reviewer",
+                "owner": {"login": "PhrameCMS"},
+                "permissions": {"contents": "read", "checks": "write"},
+            }
+            app = carryover.verify_app_identity("jwt")
+            self.assertEqual(app["slug"], "phramecms-ai-reviewer")
 
 
 if __name__ == "__main__":
