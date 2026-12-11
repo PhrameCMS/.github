@@ -10,7 +10,7 @@ By participating in this project, you agree to abide by our [Code of Conduct](CO
 
 PhrameCMS is organized as a modular ecosystem of focused repositories:
 
-- **Core & Official Modules** (`core`, `database`, `config`, `routing`, `entity`, `user`, `api`, `mcp`, `cli`, `admin`, `proposal`) — PHP 8.5 libraries and modules.
+- **Core & Official Modules** (`core`, `database`, `config`, `routing`, `entity`, `user`, `theme`, `form`, `api`, `mcp`, `cli`, `admin`, `proposal`) — PHP 8.5 libraries and modules.
 - **Starter Template** ([`PhrameCMS/skeleton`](https://github.com/PhrameCMS/skeleton)) — runnable project skeleton, CLI entrypoints, and optional local Docker dev stack.
 - **Client SDK** ([`PhrameCMS/php-sdk`](https://github.com/PhrameCMS/php-sdk)) — PSR-18/17 PHP client and optional Symfony Bundle.
 - **Documentation** ([`PhrameCMS/docs`](https://github.com/PhrameCMS/docs)) — guides, cookbook recipes, and technical references.
@@ -42,6 +42,11 @@ If you are not sure where a topic belongs, start a thread in [PhrameCMS Discussi
      ```bash
      composer install
      composer check
+     ```
+   - For `PhrameCMS/cms` (cross-module E2E suite):
+     ```bash
+     composer --working-dir=tests/e2e install
+     composer --working-dir=tests/e2e check
      ```
    - For `PhrameCMS/docs`:
      ```bash
