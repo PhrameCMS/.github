@@ -1,4 +1,2 @@
-.git
-.github
-README.md
-AGENTS.md
+*
+!docker/ci-php/8.5/**

@@ -15,7 +15,7 @@ Organization-wide GitHub profile, default community health files, Discussions hu
 
 ## Pre-baked PHP 8.5 CI Image
 
-- **Registry URL:** `ghcr.io/phramecms/ci-php:8.5` (also tagged with immutable commit tags `8.5-<short-sha>`)
+- **Registry URL:** `ghcr.io/phramecms/ci-php:8.5` (also tagged with commit-SHA tags `8.5-<short-sha>`, refreshed when rebuilt on the same commit)
 - **Dockerfile:** [`docker/ci-php/8.5/Dockerfile`](docker/ci-php/8.5/Dockerfile)
 - **PHP INI defaults:** [`docker/ci-php/8.5/conf.d/99-phrame-ci.ini`](docker/ci-php/8.5/conf.d/99-phrame-ci.ini)
 
@@ -28,7 +28,7 @@ Organization-wide GitHub profile, default community health files, Discussions hu
 - **Tools:** `git`, `bash`, `curl`, `zstd`/`unzstd`, `tar`, `unzip`, `jq`, `patch`, `openssh-client`
 
 ### Automated Builds
-The [`build-ci-php.yml`](.github/workflows/build-ci-php.yml) workflow builds and smoke-tests the image on PRs, and publishes updated `:8.5` and `:8.5-<short-sha>` tags to GHCR on pushes to `main`, weekly on Mondays at 04:00 UTC, or via manual `workflow_dispatch`.
+The [`build-ci-php.yml`](.github/workflows/build-ci-php.yml) workflow builds the image with `load: true` and runs a local `docker run --rm` runtime smoke test on PRs (without pushing to GHCR). On pushes to `main`, weekly on Mondays at 04:00 UTC (with `pull: true` and `no-cache: true`), or via manual `workflow_dispatch` (with an optional `no_cache` boolean input), it pushes a candidate `:8.5-<short-sha>` tag, runs `verify` against the exact pushed digest, and promotes the verified digest to `:8.5` only after `verify` passes.
 
 Authentication to `ghcr.io` uses the built-in GitHub Actions `GITHUB_TOKEN` with `packages: write` — no custom registry secrets are required.
 

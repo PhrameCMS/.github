@@ -17,6 +17,12 @@ on:
     # Weekly rebuild every Monday at 04:00 UTC for PHP 8.5 patch releases, Composer, and Debian security updates
     - cron: "0 4 * * 1"
   workflow_dispatch:
+    inputs:
+      no_cache:
+        description: "Bypass Buildx layer cache for a clean rebuild"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -32,7 +38,7 @@ env:
 
 jobs:
   build:
-    name: Build & Publish CI PHP 8.5 Image
+    name: Build & Publish Candidate CI PHP 8.5 Image
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -42,9 +48,12 @@ jobs:
       short_sha: ${{ steps.meta.outputs.short_sha }}
       sha_tag: ${{ steps.meta.outputs.sha_tag }}
       image_tag: ${{ steps.meta.outputs.image_tag }}
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Prepare build metadata
         id: meta
@@ -73,20 +82,59 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build (and publish on main)
+      - name: Build (and publish candidate on main)
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/ci-php/8.5/Dockerfile
+          pull: true
+          no-cache: ${{ github.event_name == 'schedule' || inputs.no_cache == true }}
           push: ${{ steps.meta.outputs.should_push == 'true' }}
-          tags: |
-            ${{ steps.meta.outputs.image_tag }}
-            ${{ steps.meta.outputs.sha_tag }}
+          load: ${{ steps.meta.outputs.should_push == 'false' }}
+          tags: ${{ steps.meta.outputs.sha_tag }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Smoke-test locally loaded image
+        if: steps.meta.outputs.should_push == 'false'
+        env:
+          CANDIDATE_TAG: ${{ steps.meta.outputs.sha_tag }}
+        run: |
+          set -euo pipefail
+          docker run --rm -i "${CANDIDATE_TAG}" bash -euo pipefail <<'EOF'
+            php -v
+            php -r '
+              $required = ["mbstring", "pdo", "pdo_sqlite", "pdo_pgsql", "pdo_mysql", "json", "pcov", "intl", "zip", "bcmath", "sodium"];
+              foreach ($required as $ext) {
+                  if (!extension_loaded($ext)) {
+                      fwrite(STDERR, "Missing extension: $ext\n");
+                      exit(1);
+                  }
+              }
+              $expectedIni = [
+                  "memory_limit" => "512M",
+                  "date.timezone" => "UTC",
+                  "pcov.enabled" => "1",
+                  "pcov.directory" => "src",
+              ];
+              foreach ($expectedIni as $key => $expected) {
+                  $actual = ini_get($key);
+                  if ($actual !== $expected) {
+                      fwrite(STDERR, "Unexpected $key: " . var_export($actual, true) . " (expected $expected)\n");
+                      exit(1);
+                  }
+              }
+              echo "All PHP 8.5 extensions and INI values verified.\n";
+            '
+            composer --version
+            node --version | grep -q "^v24\." && node --version
+            git --version
+            unzstd --version
+          EOF
+
   verify:
-    name: Smoke-Test Published Image
+    name: Smoke-Test Published Candidate Image
     needs: build
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -94,7 +142,7 @@ jobs:
       contents: read
       packages: read
     container:
-      image: ${{ needs.build.outputs.sha_tag }}
+      image: ghcr.io/phramecms/ci-php@${{ needs.build.outputs.digest }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -102,6 +150,8 @@ jobs:
     steps:
       - name: Verify Node 24 actions/checkout compatibility
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Verify PHP 8.5, extensions, INI, Composer, Node 24, git, and zstd
         shell: bash
@@ -116,17 +166,18 @@ jobs:
                     exit(1);
                 }
             }
-            if (ini_get("memory_limit") !== "512M") {
-                fwrite(STDERR, "Unexpected memory_limit: " . ini_get("memory_limit") . "\n");
-                exit(1);
-            }
-            if (ini_get("pcov.enabled") !== "1") {
-                fwrite(STDERR, "pcov.enabled is not 1\n");
-                exit(1);
-            }
-            if (ini_get("pcov.directory") !== "src") {
-                fwrite(STDERR, "Unexpected pcov.directory: " . ini_get("pcov.directory") . "\n");
-                exit(1);
+            $expectedIni = [
+                "memory_limit" => "512M",
+                "date.timezone" => "UTC",
+                "pcov.enabled" => "1",
+                "pcov.directory" => "src",
+            ];
+            foreach ($expectedIni as $key => $expected) {
+                $actual = ini_get($key);
+                if ($actual !== $expected) {
+                    fwrite(STDERR, "Unexpected $key: " . var_export($actual, true) . " (expected $expected)\n");
+                    exit(1);
+                }
             }
             echo "All PHP 8.5 extensions and INI values verified.\n";
           '
@@ -134,3 +185,34 @@ jobs:
           node --version | grep -q "^v24\." && node --version
           git --version
           unzstd --version
+
+  promote:
+    name: Promote Verified :8.5 Tag
+    needs: [build, verify]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Promote verified digest to :8.5
+        env:
+          IMAGE_TAG: ${{ needs.build.outputs.image_tag }}
+          IMAGE_DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [ -z "${IMAGE_DIGEST}" ]; then
+            echo "Missing candidate image digest from build job." >&2
+            exit 1
+          fi
+          docker buildx imagetools create \
+            --tag "${IMAGE_TAG}" \
+            "${REGISTRY}/${IMAGE_NAME}@${IMAGE_DIGEST}"
