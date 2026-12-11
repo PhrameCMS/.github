@@ -51,7 +51,7 @@ Then open **`http://127.0.0.1:8080/admin`** (or inspect **`http://127.0.0.1:8080
 | [`PhrameCMS/cms`](https://github.com/PhrameCMS/cms) | `phramecms/cms` | Composer metapackage bundling `core` and all official modules, plus architecture docs & RFCs |
 | [`PhrameCMS/php-sdk`](https://github.com/PhrameCMS/php-sdk) | `phramecms/php-sdk` | Official PHP 8.5 client SDK (PSR-18/17 Content, Config, Schema & OpenAPI clients + Symfony Bundle) |
 | [`PhrameCMS/docs`](https://github.com/PhrameCMS/docs) | — | Community-contributable Markdown guides, cookbook recipes, and contract references |
-| [`PhrameCMS/website`](https://github.com/PhrameCMS/website) | — | Official PhrameCMS website & docs portal (100% PHP 8.5 — powered by PhrameCMS + Symfony) |
+| [phramecms.org](https://phramecms.org) | — | Official PhrameCMS website & docs portal (100% PHP 8.5 — powered by PhrameCMS + Symfony) |
 
 ### Core & Official Modules
 
@@ -63,6 +63,8 @@ Then open **`http://127.0.0.1:8080/admin`** (or inspect **`http://127.0.0.1:8080
 | [`PhrameCMS/routing`](https://github.com/PhrameCMS/routing) | `phramecms/routing` | PSR-7/15 HTTP router, middleware pipeline, RFC 9457 Problem Details error handling |
 | [`PhrameCMS/entity`](https://github.com/PhrameCMS/entity) | `phramecms/entity` | Dynamic entity types, bundles, reusable fields, revisions, and workflow states |
 | [`PhrameCMS/user`](https://github.com/PhrameCMS/user) | `phramecms/user` | Users, roles, granular RBAC, scoped AI Agent Tokens, auth guards & persistent audit trail |
+| [`PhrameCMS/theme`](https://github.com/PhrameCMS/theme) | `phramecms/theme` | Shared Twig ACL, theme & asset registries, `StaticAssetResponder`, `site.settings`, and `HtmlResponder` |
+| [`PhrameCMS/form`](https://github.com/PhrameCMS/form) | `phramecms/form` | Schema-driven form mapper, view builder, scoped widget contracts, `FormProcessor`, and `@form` partials |
 | [`PhrameCMS/api`](https://github.com/PhrameCMS/api) | `phramecms/api` | Plug-and-play JSON:API-style REST endpoints & dynamic OpenAPI 3.1 generator |
 | [`PhrameCMS/mcp`](https://github.com/PhrameCMS/mcp) | `phramecms/mcp` | Native MCP server (Stdio & Streamable HTTP) exposing schemas, content & config to AI agents |
 | [`PhrameCMS/cli`](https://github.com/PhrameCMS/cli) | `phramecms/cli` | Structured `--json`-capable CLI discovering tagged module commands |
