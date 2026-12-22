@@ -58,6 +58,7 @@ Then open **`http://127.0.0.1:8080/admin`** (or inspect **`http://127.0.0.1:8080
 | Repository | Package | Role |
 | :--- | :--- | :--- |
 | [`PhrameCMS/core`](https://github.com/PhrameCMS/core) | `phramecms/core` | Micro-kernel: PSR-11 DI + service tags, module DAG loader, PSR-14 events, `OperationBus` |
+| [`PhrameCMS/logging`](https://github.com/PhrameCMS/logging) | `phramecms/logging` | Structured Monolog v3 operational logging, secret redaction, JSONL/DB sinks & CLI/MCP/Admin log diagnostics |
 | [`PhrameCMS/database`](https://github.com/PhrameCMS/database) | `phramecms/database` | Database abstraction: `QueryBuilder`, `SchemaBuilder`, PDO & InMemory drivers |
 | [`PhrameCMS/config`](https://github.com/PhrameCMS/config) | `phramecms/config` | Configuration management: active store, JSON export/import, schema validation, dry-run & rollback |
 | [`PhrameCMS/routing`](https://github.com/PhrameCMS/routing) | `phramecms/routing` | PSR-7/15 HTTP router, middleware pipeline, RFC 9457 Problem Details error handling |
