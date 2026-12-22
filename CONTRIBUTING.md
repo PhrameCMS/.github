@@ -10,7 +10,7 @@ By participating in this project, you agree to abide by our [Code of Conduct](CO
 
 PhrameCMS is organized as a modular ecosystem of focused repositories:
 
-- **Core & Official Modules** (`core`, `database`, `config`, `routing`, `entity`, `user`, `theme`, `form`, `api`, `mcp`, `cli`, `admin`, `proposal`) — PHP 8.5 libraries and modules.
+- **Core & Official Modules** (see the [organization overview](profile/README.md#core--official-modules) and [`PhrameCMS/cms`](https://github.com/PhrameCMS/cms#included-modules)) — PHP 8.5 libraries and modules.
 - **Starter Template** ([`PhrameCMS/skeleton`](https://github.com/PhrameCMS/skeleton)) — runnable project skeleton, CLI entrypoints, and optional local Docker dev stack.
 - **Client SDK** ([`PhrameCMS/php-sdk`](https://github.com/PhrameCMS/php-sdk)) — PSR-18/17 PHP client and optional Symfony Bundle.
 - **Documentation** ([`PhrameCMS/docs`](https://github.com/PhrameCMS/docs)) — guides, cookbook recipes, and technical references.
